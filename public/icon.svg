@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="box" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="100" fill="url(#bg)" />
+  <!-- 3D Isometric Cube Box -->
+  <path d="M256 120 L380 190 L256 260 L132 190 Z" fill="#60a5fa" />
+  <path d="M132 190 L256 260 L256 390 L132 320 Z" fill="#2563eb" />
+  <path d="M256 260 L380 190 L380 320 L256 390 Z" fill="#1d4ed8" />
+  <!-- Medical / Supplement Cross in center -->
+  <rect x="244" y="165" width="24" height="50" rx="6" fill="#ffffff" />
+  <rect x="231" y="178" width="50" height="24" rx="6" fill="#ffffff" />
+  <text x="256" y="445" font-family="system-ui, sans-serif" font-size="34" font-weight="bold" fill="#93c5fd" text-anchor="middle" letter-spacing="1">BF SUMA STOCK</text>
+</svg>

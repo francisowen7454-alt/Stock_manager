@@ -1,0 +1,6 @@
+{
+  "name": "Stock Management",
+  "description": "Modern inventory management system for health products and office assets with batch expiry tracking, FEFO stock operations, and asset registers.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

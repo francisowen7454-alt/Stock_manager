@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}
+
+/* ============================================================
+   OFFICIAL PRINT STYLESHEET FOR INVENTORY & ASSETS REPORTS
+   ============================================================ */
+@media print {
+  /* Hide interactive non-printable elements */
+  aside,
+  header,
+  nav,
+  .no-print,
+  button:not(.allow-print),
+  input,
+  select,
+  .pagination,
+  .modal-backdrop,
+  [role="dialog"] .no-print {
+    display: none !important;
+  }
+
+  /* Reset document for pure paper output */
+  body, html {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 11pt !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+
+  /* Main container unconstrained */
+  main, .print-container {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Tables: crisp black & slate borders for paper */
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto !important;
+  }
+
+  thead {
+    display: table-header-group !important;
+  }
+
+  tr {
+    page-break-inside: avoid !important;
+    page-break-after: auto !important;
+  }
+
+  th, td {
+    border: 1px solid #cbd5e1 !important;
+    padding: 6px 8px !important;
+    font-size: 9.5pt !important;
+    color: #0f172a !important;
+  }
+
+  th {
+    background-color: #f1f5f9 !important;
+    font-weight: 700 !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.05em !important;
+  }
+
+  /* Remove shadows and rounded styling on paper */
+  .rounded-xl, .rounded-2xl, .rounded-lg {
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .border {
+    border-color: #cbd5e1 !important;
+  }
+
+  /* Force display of print-only headers and watermarks */
+  .print-only {
+    display: block !important;
+  }
+
+  /* Prevent page breaks inside critical metric summaries */
+  .keep-together {
+    page-break-inside: avoid !important;
+  }
+}
+
+@media screen {
+  .print-only {
+    display: none !important;
+  }
+}
