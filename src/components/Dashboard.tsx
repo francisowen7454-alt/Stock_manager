@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import {
   Package,
   Layers,
@@ -10,19 +10,23 @@ import {
   Boxes,
   Eye,
   CheckCircle2,
-  Store,
   Download,
   ShieldCheck,
-  Building2,
   Printer,
   Flame,
   ShieldAlert,
-  ScanBarcode
+  ScanBarcode,
+  Search,
+  X
 } from 'lucide-react';
-import { DashboardData } from '../types';
+import { DashboardData, Product } from '../types';
+
+const DashboardAnalytics = lazy(() => import('./DashboardAnalytics'));
 
 interface DashboardProps {
   data: DashboardData | null;
+  products?: Product[];
+  currency?: string;
   loading: boolean;
   onNavigate: (tab: string, filter?: any) => void;
   onOpenAddProduct: () => void;
@@ -32,10 +36,13 @@ interface DashboardProps {
   onOpenRegisterModal: () => void;
   onOpenPrintModal?: (reportType?: 'products' | 'assets' | 'expiry') => void;
   onOpenBarcodeScanner?: () => void;
+  onSwitchToProductsSearch?: (term: string) => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
   data,
+  products = [],
+  currency,
   loading,
   onNavigate,
   onOpenAddProduct,
@@ -44,8 +51,41 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onOpenInstallModal,
   onOpenRegisterModal,
   onOpenPrintModal,
-  onOpenBarcodeScanner
+  onOpenBarcodeScanner,
+  onSwitchToProductsSearch
 }) => {
+  const [quickSearch, setQuickSearch] = useState('');
+  const [quickCategory, setQuickCategory] = useState('all');
+
+  const activeCurrency = currency || data?.metrics.currency || 'TZS';
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => {
+      if (p.category) set.add(p.category);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [products]);
+
+  const filteredQuickProducts = useMemo(() => {
+    const q = quickSearch.trim().toLowerCase();
+    const hasFilter = q.length > 0 || quickCategory !== 'all';
+    if (!hasFilter) return [];
+
+    return products
+      .filter((p) => {
+        if (quickCategory !== 'all' && p.category !== quickCategory) return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          p.product_code.toLowerCase().includes(q) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          p.category.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 8);
+  }, [products, quickSearch, quickCategory]);
+
   if (loading || !data) {
     return (
       <div className="p-6 space-y-6">
@@ -56,21 +96,31 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <div key={i} className="h-28 bg-slate-200 rounded-xl"></div>
             ))}
           </div>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 h-72 bg-slate-200 rounded-xl"></div>
-            <div className="h-72 bg-slate-200 rounded-xl"></div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="h-80 bg-slate-200 rounded-xl"></div>
+            <div className="h-80 bg-slate-200 rounded-xl"></div>
           </div>
         </div>
       </div>
     );
   }
 
-  const { metrics, productsNearingExpiry, recentNotifications } = data;
+  const {
+    metrics,
+    productsNearingExpiry,
+    recentNotifications,
+    valueDistribution = [],
+    turnoverRates = []
+  } = data;
+
   const expiring30Days = data.expiringWithin30DaysBatches || [];
   const fefo30Count = metrics.expiringWithin30DaysCount ?? expiring30Days.length;
   const fefo30Units = expiring30Days.reduce((sum, item) => sum + item.quantity, 0);
   const storeName = metrics.storeName || 'BF Suma Health Store';
   const urgentExpiryTotal = metrics.expiringSoonCount + metrics.expiredCount;
+
+  const totalInventoryValue = metrics.totalInventoryValue ?? 0;
+  const overallTurnoverRate = metrics.overallTurnoverRate ?? 0;
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
@@ -85,7 +135,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </span>
             <button
               onClick={onOpenRegisterModal}
-              className="text-xs text-blue-600 hover:text-blue-800 font-medium underline"
+              className="text-xs text-blue-600 hover:text-blue-800 font-medium underline cursor-pointer"
             >
               (Edit Store)
             </button>
@@ -146,20 +196,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
               BF Suma Health Products Inventory Hub
             </h2>
             <p className="text-xs text-slate-300 leading-relaxed">
-              All stocked items and registered inventory in this system are authentic formulations from BF Suma USA / Global—including Bone & Joint formulas (AnArthro, Zaminocal), Cardiovascular care (MicrO2 Cycle), Brain & Nerve (CereBrain), Cellular Longevity (NMN), Prostate Care (Pure & Prominent), and Healthy Functional Beverages.
+              All stocked items and registered inventory in this system are authentic formulations from BF Suma USA / Global—including Bone &amp; Joint formulas (Zaminocal, Arthro Extra), Cardiovascular care (Micro 2 Cycle), Brain &amp; Nerve (Cerebrain), Cellular Longevity (NMN), Prostate Care, and Healthy Functional Beverages.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() => onNavigate('products')}
-              className="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors shadow-xs flex items-center gap-1.5"
+              className="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors shadow-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Package className="w-4 h-4" />
               <span>Manage Products</span>
             </button>
             <button
               onClick={onOpenAddAsset}
-              className="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 rounded-lg transition-colors flex items-center gap-1.5"
+              className="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Layers className="w-4 h-4" />
               <span>Office Assets</span>
@@ -188,7 +238,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <button
             onClick={() => onNavigate('notifications', 'expiry')}
-            className="self-start sm:self-auto px-3.5 py-1.5 text-xs font-medium bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors shrink-0 whitespace-nowrap"
+            className="self-start sm:self-auto px-3.5 py-1.5 text-xs font-medium bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
           >
             View Alerts
           </button>
@@ -246,7 +296,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
           <div className="mt-3">
             <div className="text-2xl font-bold text-slate-900 tabular-nums">{metrics.totalAssets}</div>
-            <p className="text-xs text-slate-500 mt-1">Equipment & fixtures</p>
+            <p className="text-xs text-slate-500 mt-1">Equipment &amp; fixtures</p>
           </div>
         </div>
 
@@ -276,6 +326,155 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       </div>
+
+      {/* QUICK PRODUCT SEARCH */}
+      <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Quick Product Search</h2>
+            <p className="text-xs text-slate-500">
+              Instantly look up stock levels, prices, and expiry batches by product name, code, or barcode.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (onSwitchToProductsSearch && quickSearch.trim()) {
+                onSwitchToProductsSearch(quickSearch.trim());
+              } else {
+                onNavigate('products');
+              }
+            }}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-800 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <span>Open Full Catalog</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={quickSearch}
+              onChange={(e) => setQuickSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && quickSearch.trim() && onSwitchToProductsSearch) {
+                  onSwitchToProductsSearch(quickSearch.trim());
+                }
+              }}
+              placeholder="Search product name, BFS code, barcode, or category..."
+              className="w-full pl-9 pr-9 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white transition-all"
+            />
+            {quickSearch && (
+              <button
+                type="button"
+                onClick={() => setQuickSearch('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                aria-label="Clear quick product search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={quickCategory}
+            onChange={(e) => setQuickCategory(e.target.value)}
+            aria-label="Filter dashboard search by category"
+            className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 sm:w-56"
+          >
+            <option value="all">All Categories</option>
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+
+          {onOpenBarcodeScanner && (
+            <button
+              type="button"
+              onClick={onOpenBarcodeScanner}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <ScanBarcode className="w-4 h-4 text-slate-700" />
+              <span>Scan Camera</span>
+            </button>
+          )}
+        </div>
+
+        {(quickSearch.trim().length > 0 || quickCategory !== 'all') && (
+          <div className="border border-slate-200/80 rounded-xl overflow-hidden">
+            {filteredQuickProducts.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500 bg-slate-50/50">
+                No products matched your search filter.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {filteredQuickProducts.map((p) => (
+                  <div
+                    key={p.id}
+                    onClick={() => onSelectProduct(p.id)}
+                    className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 truncate">{p.name}</div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {p.category} · <span className="font-mono">{p.product_code}</span>
+                        {p.barcode ? ` · Barcode ${p.barcode}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0">
+                      <div className="text-right">
+                        <div
+                          className={`text-xs font-bold tabular-nums ${
+                            p.total_quantity === 0
+                              ? 'text-slate-500'
+                              : p.total_quantity <= p.min_stock_level
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {p.total_quantity} {p.unit_of_measurement}
+                        </div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {p.selling_price !== null && p.selling_price > 0
+                            ? `${activeCurrency} ${p.selling_price.toLocaleString()}`
+                            : 'No price set'}
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold text-blue-600 inline-flex items-center gap-1">
+                        <Eye className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">View</span>
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* VISUAL INVENTORY ANALYTICS SECTION (LAZY-LOADED RECHARTS) */}
+      <Suspense
+        fallback={
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-pulse">
+            <div className="h-80 bg-white rounded-xl border border-slate-200/90 p-5" />
+            <div className="h-80 bg-white rounded-xl border border-slate-200/90 p-5" />
+          </div>
+        }
+      >
+        <DashboardAnalytics
+          activeCurrency={activeCurrency}
+          totalInventoryValue={totalInventoryValue}
+          overallTurnoverRate={overallTurnoverRate}
+          valueDistribution={valueDistribution}
+          turnoverRates={turnoverRates}
+        />
+      </Suspense>
 
       {/* PROACTIVE 30-DAY FEFO VISUAL INDICATOR */}
       {fefo30Count > 0 ? (
@@ -410,7 +609,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
               <button
                 onClick={() => onNavigate('products', { expiryStatus: 'expiring_soon' })}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
               >
                 <span>View All</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -495,7 +694,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <td className="py-3 px-4 text-right">
                             <button
                               onClick={() => onSelectProduct(item.product_id)}
-                              className="text-blue-600 hover:text-blue-800 font-semibold inline-flex items-center gap-1 hover:underline"
+                              className="text-blue-600 hover:text-blue-800 font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>View</span>
@@ -602,7 +801,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
               <button
                 onClick={() => onNavigate('notifications')}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1"
+                className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 cursor-pointer"
               >
                 <span>View All</span>
                 <ArrowRight className="w-3.5 h-3.5" />

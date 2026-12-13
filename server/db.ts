@@ -136,6 +136,17 @@ export function initDatabase() {
       last_seq INTEGER NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      product_name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('in', 'out')),
+      quantity INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_batches_product ON product_batches(product_id);
     CREATE INDEX IF NOT EXISTS idx_batches_expiry ON product_batches(expiry_year, expiry_month);
     CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(is_read);
@@ -144,6 +155,8 @@ export function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_verif_lookup ON verification_codes(target, channel, purpose, used);
     CREATE INDEX IF NOT EXISTS idx_sessions_hash ON user_sessions(token_hash);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_movements_category ON stock_movements(category);
+    CREATE INDEX IF NOT EXISTS idx_movements_created ON stock_movements(created_at);
   `);
 
   seedDefaultSettingsAndStore();
@@ -289,6 +302,28 @@ export function rotateProductCode(productId: number): string {
     WHERE id = ?
   `).run(newCode, productId);
   return newCode;
+}
+
+export function recordStockMovement(params: {
+  productId: number | null;
+  productName: string;
+  category: string;
+  direction: 'in' | 'out';
+  quantity: number;
+  source: string;
+}) {
+  if (!params.quantity || params.quantity <= 0) return;
+  db.prepare(`
+    INSERT INTO stock_movements (product_id, product_name, category, direction, quantity, source)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    params.productId,
+    params.productName,
+    params.category,
+    params.direction,
+    Math.round(params.quantity),
+    params.source
+  );
 }
 
 export interface ExpiryCalculation {

@@ -1,18 +1,17 @@
-import React from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Menu,
   Search,
   Bell,
-  Calendar,
-  Plus,
   Download,
   Store,
-  UserCheck,
   Printer,
   Lock,
-  ScanBarcode
+  ScanBarcode,
+  X,
+  ArrowRight
 } from 'lucide-react';
-import { AuthUser, StoreInfo } from '../types';
+import { AuthUser, Product, StoreInfo } from '../types';
 
 interface HeaderProps {
   onOpenMobileNav: () => void;
@@ -30,14 +29,15 @@ interface HeaderProps {
   onLockSystem: () => void;
   storeInfo: StoreInfo | null;
   currentUser: AuthUser | null;
+  products?: Product[];
+  currency?: string;
+  onSelectProduct?: (productId: number) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
   onOpenMobileNav,
   unreadCount,
   onNavigateToNotifications,
-  onQuickAddProduct,
-  onQuickAddAsset,
   globalSearch,
   setGlobalSearch,
   onSelectTab,
@@ -47,16 +47,39 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenBarcodeScanner,
   onLockSystem,
   storeInfo,
-  currentUser
+  products = [],
+  currency = 'TZS',
+  onSelectProduct
 }) => {
-  const formattedDate = new Intl.DateTimeFormat('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric'
-  }).format(new Date());
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const searchMatches = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q || products.length === 0) return [];
+    return products
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.product_code.toLowerCase().includes(q) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+          p.category.toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [globalSearch, products]);
+
+  const showDropdown = searchFocused && globalSearch.trim().length > 0;
   const displayName = storeInfo?.store_name || 'BF Suma Health Store';
-  const ownerName = currentUser?.full_name || storeInfo?.owner_name || 'Store Owner';
 
   return (
     <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
@@ -70,21 +93,94 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         {/* Global Search Bar + Camera Barcode Scan */}
-        <div className="flex items-center gap-2 w-full max-w-md">
+        <div className="flex items-center gap-2 w-full max-w-md" ref={searchContainerRef}>
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={globalSearch}
-              onChange={(e) => setGlobalSearch(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onChange={(e) => {
+                setGlobalSearch(e.target.value);
+                setSearchFocused(true);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && globalSearch.trim()) {
+                  setSearchFocused(false);
                   onSelectTab('products');
+                } else if (e.key === 'Escape') {
+                  setSearchFocused(false);
                 }
               }}
               placeholder="Search products, barcodes, or codes..."
-              className="w-full pl-9 pr-4 py-1.5 text-xs bg-slate-100/70 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white transition-all"
+              className="w-full pl-9 pr-8 py-1.5 text-xs bg-slate-100/70 border border-slate-200 rounded-lg text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white transition-all"
             />
+            {globalSearch && (
+              <button
+                type="button"
+                onClick={() => setGlobalSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            {showDropdown && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden z-50">
+                {searchMatches.length === 0 ? (
+                  <div className="px-3.5 py-3 text-xs text-slate-500">
+                    No matching products for &ldquo;{globalSearch.trim()}&rdquo;
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {searchMatches.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setSearchFocused(false);
+                          if (onSelectProduct) {
+                            onSelectProduct(p.id);
+                          } else {
+                            onSelectTab('products');
+                          }
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 truncate">{p.name}</div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {p.category} · <span className="font-mono">{p.product_code}</span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-xs font-bold text-slate-900 tabular-nums">
+                            {p.total_quantity} {p.unit_of_measurement}
+                          </div>
+                          {p.selling_price !== null && p.selling_price > 0 && (
+                            <div className="text-[10px] text-slate-500 tabular-nums">
+                              {currency} {p.selling_price.toLocaleString()}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchFocused(false);
+                    onSelectTab('products');
+                  }}
+                  className="w-full px-3.5 py-2 bg-slate-50 border-t border-slate-100 text-[11px] font-semibold text-blue-600 hover:bg-slate-100 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Open full search results in Products</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"

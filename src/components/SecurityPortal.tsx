@@ -1,47 +1,180 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
   Boxes,
   Layers,
-  Printer,
   AlertTriangle,
   CheckCircle2,
   ScanBarcode,
-  LogIn
+  LogIn,
+  UserPlus,
+  Mail,
+  Phone,
+  Lock,
+  Building,
+  KeyRound,
+  ArrowRight
 } from 'lucide-react';
-import { api } from '../api/client';
+import { api, AuthStatusResponse } from '../api/client';
 import { AuthUser, StoreInfo } from '../types';
 
 interface SecurityPortalProps {
   onAuthenticated: (user: AuthUser, store: StoreInfo | null, token: string) => void;
   storeName?: string;
+  authStatus?: AuthStatusResponse | null;
 }
 
 export const SecurityPortal: React.FC<SecurityPortalProps> = ({
   onAuthenticated,
-  storeName
+  storeName,
+  authStatus
 }) => {
+  const hasRegisteredAccounts = authStatus ? authStatus.isConfigured : true;
+  const [mode, setMode] = useState<'login' | 'register'>(hasRegisteredAccounts ? 'login' : 'register');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'code'>('password');
+
+  // Password login state
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
+
+  // Verification code login state
+  const [codeChannel, setCodeChannel] = useState<'email' | 'whatsapp'>('email');
+  const [codeTarget, setCodeTarget] = useState('');
+  const [loginCodeSent, setLoginCodeSent] = useState(false);
+  const [loginCodeInput, setLoginCodeInput] = useState('');
+  const [loginPreviewCode, setLoginPreviewCode] = useState<string | null>(null);
+  const [loginMaskedTarget, setLoginMaskedTarget] = useState<string>('');
+
+  // Registration state
+  const [regStoreName, setRegStoreName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regCodeSent, setRegCodeSent] = useState(false);
+  const [regCodeInput, setRegCodeInput] = useState('');
+  const [regPreviewCode, setRegPreviewCode] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  const handleGoogleSignIn = async () => {
+  useEffect(() => {
+    if (authStatus && !authStatus.isConfigured) {
+      setMode('register');
+    }
+  }, [authStatus]);
+
+  const switchMode = (nextMode: 'login' | 'register') => {
+    setMode(nextMode);
+    setErrorMsg('');
+    setSuccessMsg('');
+  };
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
     setLoading(true);
     try {
-      const res = await api.signInWithGoogle();
-      setSuccessMsg('Signed in with Google. Loading your cloud workspace...');
+      const res = await api.login({ identifier, password, remember: rememberMe });
+      setSuccessMsg(res.message || 'Sign-in successful.');
       onAuthenticated(res.user, res.store, res.token);
     } catch (err: any) {
-      const code = err?.code || '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Google sign-in was cancelled. Click the button below to try again.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Your browser blocked the sign-in popup. Please allow popups for this site and try again.');
-      } else {
-        setErrorMsg(err?.message || 'Unable to sign in with Google. Please try again.');
+      if (err?.code === 'NO_ACCOUNT') {
+        setMode('register');
       }
+      setErrorMsg(err?.message || 'Unable to sign in. Check your credentials and try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendLoginCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    setLoading(true);
+    try {
+      const res = await api.sendLoginCode({ channel: codeChannel, target: codeTarget });
+      setLoginCodeSent(true);
+      setLoginMaskedTarget(res.maskedTarget);
+      setLoginPreviewCode(res.deliveryMode === 'preview' && res.previewCode ? res.previewCode : null);
+      setSuccessMsg(res.message);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not send verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyLoginCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    setLoading(true);
+    try {
+      const res = await api.verifyLoginCode({
+        channel: codeChannel,
+        target: codeTarget,
+        code: loginCodeInput,
+        remember: rememberMe
+      });
+      setSuccessMsg(res.message);
+      onAuthenticated(res.user, res.store, res.token);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Invalid verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSendRegisterCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (!regStoreName.trim()) {
+      setErrorMsg('Please enter your store name.');
+      return;
+    }
+    if (regPassword.trim().length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await api.sendRegisterCode({
+        email: regEmail,
+        store_name: regStoreName
+      });
+      setRegCodeSent(true);
+      setRegPreviewCode(res.deliveryMode === 'preview' && res.previewCode ? res.previewCode : null);
+      setSuccessMsg(res.message);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to send verification code.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    setLoading(true);
+    try {
+      const res = await api.verifyRegister({
+        store_name: regStoreName,
+        email: regEmail,
+        phone: regPhone,
+        password: regPassword,
+        code: regCodeInput,
+        remember: rememberMe
+      });
+      setSuccessMsg(res.message);
+      onAuthenticated(res.user, res.store, res.token);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Registration failed.');
     } finally {
       setLoading(false);
     }
@@ -67,9 +200,8 @@ export const SecurityPortal: React.FC<SecurityPortalProps> = ({
               </span>
             </h1>
             <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-2xl">
-              A secure, cloud-synced inventory platform built for BF Suma health supplement distributors and store
-              owners. Manage stock batches, camera barcode scanning, office assets, and 30-day FEFO expiry alerts from
-              any device.
+              A secure, fast inventory platform built for BF Suma health supplement distributors and store owners.
+              Manage stock batches, camera barcode scanning, office assets, and 30-day FEFO expiry alerts reliably.
             </p>
           </div>
 
@@ -118,19 +250,43 @@ export const SecurityPortal: React.FC<SecurityPortalProps> = ({
               </p>
             </div>
           </div>
+
+          <div className="p-3.5 rounded-xl bg-blue-950/60 border border-blue-800/60 flex items-start gap-3">
+            <CheckCircle2 className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-white">Clean Database Mode (Zero Demo Data)</p>
+              <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                No sample accounts or placeholder records are loaded. Register your store account to manage your actual stock.
+              </p>
+            </div>
+          </div>
         </div>
 
-        {/* Right Section: Firebase Google Sign-In Card */}
+        {/* Right Section: Sign In / Register Card */}
         <div className="lg:col-span-5">
-          <div className="bg-white text-slate-900 rounded-2xl shadow-2xl p-6 sm:p-8 border border-slate-200 space-y-6">
-            <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
-              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Store Access</h2>
-                <p className="text-xs text-slate-500">Sign in or register your store workspace with Google</p>
-              </div>
+          <div className="bg-white text-slate-900 rounded-2xl shadow-2xl p-6 sm:p-8 border border-slate-200 space-y-5">
+            {/* Mode Switch Tabs */}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign In</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Register Account</span>
+              </button>
             </div>
 
             {errorMsg && (
@@ -147,55 +303,324 @@ export const SecurityPortal: React.FC<SecurityPortalProps> = ({
               </div>
             )}
 
-            <div className="space-y-4">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGoogleSignIn}
-                className="w-full py-3 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-sm rounded-xl transition-colors flex items-center justify-center gap-3 shadow-sm cursor-pointer"
-              >
-                {loading ? (
-                  <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true">
-                    <path
-                      fill="#4285F4"
-                      d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24Z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.29 14.29A7.2 7.2 0 0 1 4.91 12c0-.79.14-1.56.38-2.29V6.61H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l4-3.1Z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l4 3.1c.94-2.84 3.59-4.94 6.71-4.94Z"
-                    />
-                  </svg>
-                )}
-                <span>{loading ? 'Signing in...' : 'Continue with Google'}</span>
-              </button>
+            {/* LOGIN MODE */}
+            {mode === 'login' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Store Sign In</h2>
+                    <p className="text-xs text-slate-500">
+                      {authStatus?.registeredEmailHint
+                        ? `Registered: ${authStatus.registeredEmailHint}`
+                        : 'Access your store inventory workspace'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginMethod(loginMethod === 'password' ? 'code' : 'password');
+                      setErrorMsg('');
+                      setSuccessMsg('');
+                    }}
+                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                  >
+                    {loginMethod === 'password' ? 'Use 6-digit code' : 'Use password'}
+                  </button>
+                </div>
 
-              <div className="space-y-2.5 pt-2 border-t border-slate-100 text-xs text-slate-600">
-                <div className="flex items-start gap-2.5">
-                  <LogIn className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                  <p>
-                    New users automatically get a private cloud workspace with the 38-item BF Suma catalog starting at
-                    zero stock.
-                  </p>
-                </div>
-                <div className="flex items-start gap-2.5">
-                  <Printer className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                  <p>
-                    All products, stock batches, barcodes, assets, and expiry alerts stay synced across your phone and
-                    computer.
-                  </p>
-                </div>
+                {loginMethod === 'password' ? (
+                  <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Email or WhatsApp Number
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          required
+                          value={identifier}
+                          onChange={(e) => setIdentifier(e.target.value)}
+                          placeholder="owner@store.com or +255712345678"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="password"
+                          required
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Enter your password"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={rememberMe}
+                        onChange={(e) => setRememberMe(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>Keep me signed in on this device</span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{loading ? 'Signing in...' : 'Sign In'}</span>
+                    </button>
+                  </form>
+                ) : !loginCodeSent ? (
+                  <form onSubmit={handleSendLoginCode} className="space-y-3.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCodeChannel('email')}
+                        className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                          codeChannel === 'email'
+                            ? 'bg-blue-50 border-blue-300 text-blue-700'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Email</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCodeChannel('whatsapp')}
+                        className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                          codeChannel === 'whatsapp'
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                            : 'bg-white border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                        <span>WhatsApp</span>
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        {codeChannel === 'email' ? 'Registered Email Address' : 'Registered WhatsApp Number'}
+                      </label>
+                      <input
+                        type={codeChannel === 'email' ? 'email' : 'tel'}
+                        required
+                        value={codeTarget}
+                        onChange={(e) => setCodeTarget(e.target.value)}
+                        placeholder={codeChannel === 'email' ? 'owner@store.com' : '+255712345678'}
+                        className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      <span>{loading ? 'Sending code...' : 'Send 6-Digit Verification Code'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleVerifyLoginCode} className="space-y-3.5">
+                    {loginPreviewCode && (
+                      <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
+                        Verification code for <strong>{loginMaskedTarget}</strong>:{' '}
+                        <span className="font-mono font-bold tracking-widest">{loginPreviewCode}</span>
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Enter 6-Digit Code
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={loginCodeInput}
+                        onChange={(e) => setLoginCodeInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="000000"
+                        className="w-full px-3 py-2 text-sm text-center tracking-widest font-mono font-bold bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginCodeSent(false);
+                          setLoginCodeInput('');
+                        }}
+                        className="px-3 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                      >
+                        {loading ? 'Verifying...' : 'Verify & Sign In'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
-            </div>
+            )}
+
+            {/* REGISTER MODE */}
+            {mode === 'register' && (
+              <div className="space-y-4">
+                <div className="border-b border-slate-100 pb-3">
+                  <h2 className="text-base font-bold text-slate-900">Register Store Account</h2>
+                  <p className="text-xs text-slate-500">
+                    {regCodeSent
+                      ? 'Enter the 6-digit verification code sent to your email'
+                      : 'Create your administrator account to manage inventory'}
+                  </p>
+                </div>
+
+                {!regCodeSent ? (
+                  <form onSubmit={handleSendRegisterCode} className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Store / Shop Name <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Building className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          required
+                          value={regStoreName}
+                          onChange={(e) => setRegStoreName(e.target.value)}
+                          placeholder="e.g. BF Suma Health Store"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Email Address <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="email"
+                          required
+                          value={regEmail}
+                          onChange={(e) => setRegEmail(e.target.value)}
+                          placeholder="owner@store.com"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        WhatsApp Phone Number <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          required
+                          value={regPhone}
+                          onChange={(e) => setRegPhone(e.target.value)}
+                          placeholder="+255712345678"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Password <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          placeholder="Minimum 6 characters"
+                          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                    >
+                      <span>{loading ? 'Sending Verification Code...' : 'Continue & Verify Email'}</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleVerifyRegister} className="space-y-3.5">
+                    {regPreviewCode && (
+                      <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
+                        Preview Verification Code:{' '}
+                        <span className="font-mono font-bold tracking-widest">{regPreviewCode}</span>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        6-Digit Verification Code
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        required
+                        value={regCodeInput}
+                        onChange={(e) => setRegCodeInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="000000"
+                        className="w-full px-3 py-2 text-sm text-center tracking-widest font-mono font-bold bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegCodeSent(false);
+                          setRegCodeInput('');
+                          setErrorMsg('');
+                        }}
+                        className="px-3 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        Edit Details
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="flex-1 py-2.5 px-4 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl transition-colors cursor-pointer"
+                      >
+                        {loading ? 'Creating Account...' : 'Verify & Create Account'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

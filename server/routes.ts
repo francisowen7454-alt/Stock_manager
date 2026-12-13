@@ -4,6 +4,7 @@ import {
   generateBatchNumber,
   generateProductCode,
   rotateProductCode,
+  recordStockMovement,
   calculateBatchExpiry,
   evaluateAndGenerateNotifications
 } from './db';
@@ -752,6 +753,7 @@ apiRouter.post('/admin/clear-all-data', (_req: Request, res: Response) => {
   try {
     db.transaction(() => {
       db.prepare(`DELETE FROM product_batches`).run();
+      db.prepare(`DELETE FROM stock_movements`).run();
       db.prepare(`DELETE FROM assets`).run();
       db.prepare(`DELETE FROM notifications`).run();
     })();
@@ -765,186 +767,458 @@ apiRouter.post('/admin/clear-all-data', (_req: Request, res: Response) => {
 });
 
 // ==========================================
-// DASHBOARD ENDPOINT
+// SHARED DATA BUILDERS (Dashboard, Products, Settings, Workspace)
 // ==========================================
-apiRouter.get('/dashboard', (req: Request, res: Response) => {
-  try {
-    evaluateAndGenerateNotifications();
-    const now = new Date();
+function getSettingsSnapshot(): Record<string, any> {
+  const rows = db.prepare(`SELECT key, value FROM settings`).all() as any[];
+  const settings: Record<string, any> = {};
 
-    const totalProductsRow = db.prepare(`SELECT count(*) as count FROM products`).get() as { count: number };
-    const totalProducts = totalProductsRow.count;
+  for (const r of rows) {
+    try {
+      settings[r.key] = JSON.parse(r.value);
+    } catch {
+      settings[r.key] = r.value;
+    }
+  }
 
-    const totalStockRow = db.prepare(`SELECT COALESCE(SUM(current_quantity), 0) as total FROM product_batches`).get() as { total: number };
-    const totalStock = totalStockRow.total;
+  const store = db.prepare(`SELECT store_name FROM store_info ORDER BY id ASC LIMIT 1`).get() as any;
+  if (store && store.store_name) {
+    settings.store_name = store.store_name;
+  }
 
-    const totalAssetsRow = db.prepare(`SELECT COALESCE(SUM(quantity), 0) as total FROM assets`).get() as { total: number };
-    const totalAssets = totalAssetsRow.total;
+  return settings;
+}
 
-    const productsWithBatches = db.prepare(`
-      SELECT p.id, p.product_code, p.name, p.category, p.unit_of_measurement, p.min_stock_level, p.image_url,
-             COALESCE(SUM(b.current_quantity), 0) as total_qty
-      FROM products p
-      LEFT JOIN product_batches b ON p.id = b.product_id
-      GROUP BY p.id
-    `).all() as any[];
+function buildDashboardData() {
+  evaluateAndGenerateNotifications();
+  const now = new Date();
+  const settings = getSettingsSnapshot();
+  const currency = typeof settings.currency === 'string' && settings.currency.trim() ? settings.currency.trim() : 'TZS';
 
-    const allBatches = db.prepare(`
-      SELECT b.*, p.name as product_name, p.product_code, p.category, p.unit_of_measurement
-      FROM product_batches b
-      JOIN products p ON b.product_id = p.id
-      WHERE b.current_quantity > 0
-    `).all() as any[];
+  const totalProductsRow = db.prepare(`SELECT count(*) as count FROM products`).get() as { count: number };
+  const totalProducts = totalProductsRow.count;
 
-    const batchList = allBatches.map(b => {
-      const expiry = calculateBatchExpiry(b.has_expiry, b.expiry_month, b.expiry_year, now);
+  const totalStockRow = db.prepare(`SELECT COALESCE(SUM(current_quantity), 0) as total FROM product_batches`).get() as { total: number };
+  const totalStock = totalStockRow.total;
+
+  const totalAssetsRow = db.prepare(`SELECT COALESCE(SUM(quantity), 0) as total FROM assets`).get() as { total: number };
+  const totalAssets = totalAssetsRow.total;
+
+  const productsWithBatches = db.prepare(`
+    SELECT p.id, p.product_code, p.name, p.category, p.unit_of_measurement, p.min_stock_level, p.selling_price, p.image_url,
+           COALESCE(SUM(b.current_quantity), 0) as total_qty,
+           COALESCE(SUM(b.quantity_received), 0) as total_received_qty
+    FROM products p
+    LEFT JOIN product_batches b ON p.id = b.product_id
+    GROUP BY p.id
+  `).all() as any[];
+
+  const allBatches = db.prepare(`
+    SELECT b.*, p.name as product_name, p.product_code, p.category, p.unit_of_measurement
+    FROM product_batches b
+    JOIN products p ON b.product_id = p.id
+    WHERE b.current_quantity > 0
+  `).all() as any[];
+
+  const batchList = allBatches.map(b => {
+    const expiry = calculateBatchExpiry(b.has_expiry, b.expiry_month, b.expiry_year, now);
+    return {
+      ...b,
+      expiryStatus: expiry.status,
+      daysLeft: expiry.daysLeft,
+      expiryLabel: expiry.label,
+      diffMonths: expiry.diffMonths
+    };
+  });
+
+  let expiring3MonthsCount = 0;
+  let expiring2MonthsCount = 0;
+  let expiring1MonthCount = 0;
+  let expiredCount = 0;
+
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const expiringWithin30DaysBatches: any[] = [];
+
+  for (const b of batchList) {
+    if (b.expiryStatus === 'expired') {
+      expiredCount++;
+    } else if (b.expiryStatus === 'expiring_this_month' || b.expiryStatus === 'expiring_1_month') {
+      expiring1MonthCount++;
+    } else if (b.expiryStatus === 'expiring_2_months') {
+      expiring2MonthsCount++;
+    } else if (b.expiryStatus === 'expiring_3_months') {
+      expiring3MonthsCount++;
+    }
+
+    // Highlight batches expiring within the next 30 days (including current 31-day month) for proactive FEFO management
+    if (b.has_expiry === 1 && ((b.daysLeft >= 0 && b.daysLeft <= 30) || b.expiryStatus === 'expiring_this_month')) {
+      const expiryFormatted = b.expiry_month ? `${monthNames[b.expiry_month - 1]} ${b.expiry_year}` : 'N/A';
+      expiringWithin30DaysBatches.push({
+        product_id: b.product_id,
+        product_name: b.product_name,
+        product_code: b.product_code,
+        batch_number: b.batch_number,
+        batch_id: b.id,
+        expiry_formatted: expiryFormatted,
+        expiry_month: b.expiry_month,
+        expiry_year: b.expiry_year,
+        quantity: b.current_quantity,
+        status: b.expiryStatus,
+        status_label: b.expiryLabel,
+        days_left: b.daysLeft,
+        diff_months: b.diffMonths
+      });
+    }
+  }
+
+  expiringWithin30DaysBatches.sort((a, b) => a.days_left - b.days_left);
+
+  const lowStockProducts: any[] = [];
+  const productsNearingExpiry: any[] = [];
+
+  // Value & stock aggregation by category
+  const categoryValueMap = new Map<string, {
+    inventoryValue: number;
+    totalUnits: number;
+    pricedProductsCount: number;
+    totalProductsCount: number;
+    batchReceivedUnits: number;
+  }>();
+
+  for (const prod of productsWithBatches) {
+    const prodBatches = batchList.filter(b => b.product_id === prod.id);
+    const saleableBatches = prodBatches.filter(b => b.expiryStatus !== 'expired');
+    const saleableStock = saleableBatches.reduce((acc, b) => acc + b.current_quantity, 0);
+
+    prod.saleable_stock = saleableStock;
+    if (saleableStock <= prod.min_stock_level) {
+      lowStockProducts.push({
+        id: prod.id,
+        name: prod.name,
+        product_code: prod.product_code,
+        category: prod.category,
+        current_stock: saleableStock,
+        min_stock_level: prod.min_stock_level,
+        unit: prod.unit_of_measurement,
+        status: saleableStock === 0 ? 'Out of Stock' : 'Low Stock'
+      });
+    }
+
+    const nearBatches = prodBatches
+      .filter(b => ['expiring_3_months', 'expiring_2_months', 'expiring_1_month', 'expiring_this_month'].includes(b.expiryStatus))
+      .sort((a, b) => a.daysLeft - b.daysLeft);
+
+    if (nearBatches.length > 0) {
+      const earliest = nearBatches[0];
+      const expiryFormatted = earliest.expiry_month ? `${monthNames[earliest.expiry_month - 1]} ${earliest.expiry_year}` : 'N/A';
+      productsNearingExpiry.push({
+        product_id: prod.id,
+        product_name: prod.name,
+        product_code: prod.product_code,
+        batch_number: earliest.batch_number,
+        batch_id: earliest.id,
+        expiry_formatted: expiryFormatted,
+        expiry_month: earliest.expiry_month,
+        expiry_year: earliest.expiry_year,
+        quantity: earliest.current_quantity,
+        status: earliest.expiryStatus,
+        status_label: earliest.expiryLabel,
+        days_left: earliest.daysLeft,
+        diff_months: earliest.diffMonths
+      });
+    }
+
+    const catKey = prod.category || 'Uncategorized';
+    const existingCat = categoryValueMap.get(catKey) || {
+      inventoryValue: 0,
+      totalUnits: 0,
+      pricedProductsCount: 0,
+      totalProductsCount: 0,
+      batchReceivedUnits: 0
+    };
+    const price = prod.selling_price !== null && Number(prod.selling_price) > 0 ? Number(prod.selling_price) : 0;
+    const qty = Number(prod.total_qty) || 0;
+    const recQty = Number(prod.total_received_qty) || 0;
+
+    existingCat.totalUnits += qty;
+    existingCat.totalProductsCount += 1;
+    existingCat.batchReceivedUnits += recQty;
+    if (price > 0) {
+      existingCat.pricedProductsCount += 1;
+      existingCat.inventoryValue += qty * price;
+    }
+    categoryValueMap.set(catKey, existingCat);
+  }
+
+  productsNearingExpiry.sort((a, b) => a.days_left - b.days_left);
+
+  // Stock movement totals per category for turnover analytics
+  const movementRows = db.prepare(`
+    SELECT category,
+      COALESCE(SUM(CASE WHEN direction = 'in' THEN quantity ELSE 0 END), 0) as units_in,
+      COALESCE(SUM(CASE WHEN direction = 'out' THEN quantity ELSE 0 END), 0) as units_out
+    FROM stock_movements
+    GROUP BY category
+  `).all() as Array<{ category: string; units_in: number; units_out: number }>;
+
+  const movementMap = new Map<string, { in: number; out: number }>();
+  for (const row of movementRows) {
+    movementMap.set(row.category, { in: Number(row.units_in) || 0, out: Number(row.units_out) || 0 });
+  }
+
+  let totalInventoryValue = 0;
+  for (const val of categoryValueMap.values()) {
+    totalInventoryValue += val.inventoryValue;
+  }
+
+  const allCategoryNames = Array.from(new Set([...categoryValueMap.keys(), ...movementMap.keys()]));
+
+  const valueDistribution = Array.from(categoryValueMap.entries())
+    .map(([category, stat]) => ({
+      category,
+      inventoryValue: Math.round(stat.inventoryValue),
+      totalUnits: stat.totalUnits,
+      sharePct: totalInventoryValue > 0 ? Math.round((stat.inventoryValue / totalInventoryValue) * 1000) / 10 : 0,
+      pricedProductsCount: stat.pricedProductsCount,
+      totalProductsCount: stat.totalProductsCount
+    }))
+    .sort((a, b) => b.inventoryValue - a.inventoryValue || b.totalUnits - a.totalUnits || a.category.localeCompare(b.category));
+
+  let overallUnitsReceived = 0;
+  let overallUnitsDispensed = 0;
+
+  const turnoverRates = allCategoryNames
+    .map((category) => {
+      const catStats = categoryValueMap.get(category);
+      const mov = movementMap.get(category) || { in: 0, out: 0 };
+      const currentStock = catStats?.totalUnits || 0;
+      const batchReceived = catStats?.batchReceivedUnits || 0;
+      const unitsReceived = Math.max(mov.in, batchReceived, currentStock);
+      const unitsDispensed = Math.max(mov.out, Math.max(0, batchReceived - currentStock));
+
+      overallUnitsReceived += unitsReceived;
+      overallUnitsDispensed += unitsDispensed;
+
+      const avgInventory = Math.max(currentStock, (unitsReceived + currentStock) / 2, 1);
+      const turnoverRate = unitsDispensed > 0 ? Math.round((unitsDispensed / avgInventory) * 100) / 100 : 0;
+      const sellThroughRate =
+        unitsReceived > 0 ? Math.min(100, Math.round((unitsDispensed / unitsReceived) * 1000) / 10) : 0;
+
       return {
-        ...b,
-        expiryStatus: expiry.status,
-        daysLeft: expiry.daysLeft,
-        expiryLabel: expiry.label,
-        diffMonths: expiry.diffMonths
+        category,
+        unitsReceived,
+        unitsDispensed,
+        currentStock,
+        turnoverRate,
+        sellThroughRate
       };
+    })
+    .sort((a, b) => b.turnoverRate - a.turnoverRate || b.unitsDispensed - a.unitsDispensed || a.category.localeCompare(b.category));
+
+  const overallAvgInventory = Math.max(totalStock, (overallUnitsReceived + totalStock) / 2, 1);
+  const overallTurnoverRate =
+    overallUnitsDispensed > 0 ? Math.round((overallUnitsDispensed / overallAvgInventory) * 100) / 100 : 0;
+
+  const curMonthNum = now.getMonth() + 1;
+  const curYearNum = now.getFullYear();
+  const categoryBreakdown = db.prepare(`
+    SELECT p.category,
+      COALESCE(SUM(b.current_quantity), 0) as total_qty,
+      COALESCE(SUM(CASE WHEN b.has_expiry = 1 AND (b.expiry_year < ? OR (b.expiry_year = ? AND b.expiry_month < ?)) THEN b.current_quantity ELSE 0 END), 0) as expired_qty
+    FROM products p
+    LEFT JOIN product_batches b ON p.id = b.product_id
+    GROUP BY p.category
+  `).all(curYearNum, curYearNum, curMonthNum) as any[];
+
+  const recentNotifications = db.prepare(`
+    SELECT n.*, p.name as product_name
+    FROM notifications n
+    LEFT JOIN products p ON n.product_id = p.id
+    WHERE n.type IN ('expired', 'expiry_this_month', 'expiry_1_month', 'expiry_2_months', 'expiry_3_months')
+    ORDER BY n.created_at DESC
+    LIMIT 6
+  `).all();
+
+  const unreadCountRow = db.prepare(`
+    SELECT count(*) as count FROM notifications
+    WHERE is_read = 0 AND type IN ('expired', 'expiry_this_month', 'expiry_1_month', 'expiry_2_months', 'expiry_3_months')
+  `).get() as { count: number };
+  const storeRow = db.prepare(`SELECT store_name FROM store_info ORDER BY id ASC LIMIT 1`).get() as any;
+
+  return {
+    metrics: {
+      totalProducts,
+      totalStock,
+      totalAssets,
+      lowStockCount: lowStockProducts.length,
+      expiringWithin30DaysCount: expiringWithin30DaysBatches.length,
+      expiringSoonCount: expiring3MonthsCount + expiring2MonthsCount + expiring1MonthCount,
+      expiring3MonthsCount,
+      expiring2MonthsCount,
+      expiring1MonthCount,
+      expiredCount,
+      unreadNotificationsCount: unreadCountRow.count,
+      storeName: storeRow ? storeRow.store_name : 'BF Suma Health Store',
+      currency,
+      totalInventoryValue: Math.round(totalInventoryValue),
+      overallTurnoverRate
+    },
+    lowStockProducts: lowStockProducts.slice(0, 8),
+    expiringWithin30DaysBatches,
+    productsNearingExpiry: productsNearingExpiry.slice(0, 8),
+    categoryBreakdown,
+    valueDistribution,
+    turnoverRates,
+    recentNotifications
+  };
+}
+
+function buildProductsList(filters?: {
+  search?: string;
+  category?: string;
+  expiryStatus?: string;
+  sortBy?: string;
+  sortOrder?: string;
+}) {
+  const { search, category, expiryStatus, sortBy = 'name', sortOrder = 'asc' } = filters || {};
+  const now = new Date();
+
+  const products = db.prepare(`
+    SELECT p.*,
+      COALESCE(SUM(b.current_quantity), 0) as total_quantity
+    FROM products p
+    LEFT JOIN product_batches b ON p.id = b.product_id
+    GROUP BY p.id
+  `).all() as any[];
+
+  const batches = db.prepare(`
+    SELECT * FROM product_batches WHERE current_quantity > 0 ORDER BY expiry_year ASC, expiry_month ASC
+  `).all() as any[];
+
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  const enriched = products.map(p => {
+    const prodBatches = batches.filter(b => b.product_id === p.id);
+    let earliestExpiry: any = null;
+    let hasExpiredBatch = false;
+    let saleableStock = 0;
+
+    prodBatches.forEach(b => {
+      const calc = calculateBatchExpiry(b.has_expiry, b.expiry_month, b.expiry_year, now);
+      if (calc.status === 'expired') {
+        hasExpiredBatch = true;
+      } else {
+        saleableStock += b.current_quantity;
+      }
+
+      if (b.has_expiry) {
+        if (!earliestExpiry || calc.daysLeft < earliestExpiry.daysLeft) {
+          earliestExpiry = {
+            month: b.expiry_month,
+            year: b.expiry_year,
+            formatted: `${monthNames[(b.expiry_month || 1) - 1]} ${b.expiry_year}`,
+            daysLeft: calc.daysLeft,
+            status: calc.status,
+            label: calc.label
+          };
+        }
+      }
     });
 
-    let expiring3MonthsCount = 0;
-    let expiring2MonthsCount = 0;
-    let expiring1MonthCount = 0;
-    let expiredCount = 0;
-
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    const expiringWithin30DaysBatches: any[] = [];
-
-    for (const b of batchList) {
-      if (b.expiryStatus === 'expired') {
-        expiredCount++;
-      } else if (b.expiryStatus === 'expiring_this_month' || b.expiryStatus === 'expiring_1_month') {
-        expiring1MonthCount++;
-      } else if (b.expiryStatus === 'expiring_2_months') {
-        expiring2MonthsCount++;
-      } else if (b.expiryStatus === 'expiring_3_months') {
-        expiring3MonthsCount++;
-      }
-
-      // Highlight batches expiring within the next 30 days (including current 31-day month) for proactive FEFO management
-      if (b.has_expiry === 1 && ((b.daysLeft >= 0 && b.daysLeft <= 30) || b.expiryStatus === 'expiring_this_month')) {
-        const expiryFormatted = b.expiry_month ? `${monthNames[b.expiry_month - 1]} ${b.expiry_year}` : 'N/A';
-        expiringWithin30DaysBatches.push({
-          product_id: b.product_id,
-          product_name: b.product_name,
-          product_code: b.product_code,
-          batch_number: b.batch_number,
-          batch_id: b.id,
-          expiry_formatted: expiryFormatted,
-          expiry_month: b.expiry_month,
-          expiry_year: b.expiry_year,
-          quantity: b.current_quantity,
-          status: b.expiryStatus,
-          status_label: b.expiryLabel,
-          days_left: b.daysLeft,
-          diff_months: b.diffMonths
-        });
-      }
+    let overallExpiryStatus = 'no_expiry';
+    if (earliestExpiry) {
+      overallExpiryStatus = earliestExpiry.status;
     }
 
-    expiringWithin30DaysBatches.sort((a, b) => a.days_left - b.days_left);
+    return {
+      ...p,
+      saleable_stock: saleableStock,
+      batches_count: prodBatches.length,
+      expiry_status: overallExpiryStatus,
+      next_expiry: earliestExpiry ? earliestExpiry.formatted : 'N/A',
+      next_expiry_days_left: earliestExpiry ? earliestExpiry.daysLeft : 9999,
+      has_expired_batches: hasExpiredBatch
+    };
+  });
 
-    const lowStockProducts: any[] = [];
-    const productsNearingExpiry: any[] = [];
+  let filtered = enriched;
+  if (search && typeof search === 'string') {
+    const q = search.toLowerCase();
+    filtered = filtered.filter(p =>
+      p.name.toLowerCase().includes(q) ||
+      p.product_code.toLowerCase().includes(q) ||
+      (p.barcode && String(p.barcode).toLowerCase().includes(q))
+    );
+  }
 
-    for (const prod of productsWithBatches) {
-      const prodBatches = batchList.filter(b => b.product_id === prod.id);
-      const saleableBatches = prodBatches.filter(b => b.expiryStatus !== 'expired');
-      const saleableStock = saleableBatches.reduce((acc, b) => acc + b.current_quantity, 0);
+  if (category && typeof category === 'string' && category !== 'all') {
+    filtered = filtered.filter(p => p.category === category);
+  }
 
-      prod.saleable_stock = saleableStock;
-      if (saleableStock <= prod.min_stock_level) {
-        lowStockProducts.push({
-          id: prod.id,
-          name: prod.name,
-          product_code: prod.product_code,
-          category: prod.category,
-          current_stock: saleableStock,
-          min_stock_level: prod.min_stock_level,
-          unit: prod.unit_of_measurement,
-          status: saleableStock === 0 ? 'Out of Stock' : 'Low Stock'
-        });
-      }
-
-      const nearBatches = prodBatches
-        .filter(b => ['expiring_3_months', 'expiring_2_months', 'expiring_1_month', 'expiring_this_month'].includes(b.expiryStatus))
-        .sort((a, b) => a.daysLeft - b.daysLeft);
-
-      if (nearBatches.length > 0) {
-        const earliest = nearBatches[0];
-        const expiryFormatted = earliest.expiry_month ? `${monthNames[earliest.expiry_month - 1]} ${earliest.expiry_year}` : 'N/A';
-        productsNearingExpiry.push({
-          product_id: prod.id,
-          product_name: prod.name,
-          product_code: prod.product_code,
-          batch_number: earliest.batch_number,
-          batch_id: earliest.id,
-          expiry_formatted: expiryFormatted,
-          expiry_month: earliest.expiry_month,
-          expiry_year: earliest.expiry_year,
-          quantity: earliest.current_quantity,
-          status: earliest.expiryStatus,
-          status_label: earliest.expiryLabel,
-          days_left: earliest.daysLeft,
-          diff_months: earliest.diffMonths
-        });
-      }
+  if (expiryStatus && typeof expiryStatus === 'string' && expiryStatus !== 'all') {
+    if (expiryStatus === 'expiring_soon') {
+      filtered = filtered.filter(p => ['expiring_3_months', 'expiring_2_months', 'expiring_1_month', 'expiring_this_month'].includes(p.expiry_status));
+    } else {
+      filtered = filtered.filter(p => p.expiry_status === expiryStatus);
     }
+  }
 
-    productsNearingExpiry.sort((a, b) => a.days_left - b.days_left);
+  filtered.sort((a, b) => {
+    const valA = a[sortBy];
+    const valB = b[sortBy];
+    if (typeof valA === 'string' && typeof valB === 'string') {
+      const cmp = valA.localeCompare(valB, undefined, { sensitivity: 'base', numeric: true });
+      return sortOrder === 'desc' ? -cmp : cmp;
+    }
+    if (valA < valB) return sortOrder === 'desc' ? 1 : -1;
+    if (valA > valB) return sortOrder === 'desc' ? -1 : 1;
+    return 0;
+  });
 
-    const curMonthNum = now.getMonth() + 1;
-    const curYearNum = now.getFullYear();
-    const categoryBreakdown = db.prepare(`
-      SELECT p.category, 
-        COALESCE(SUM(b.current_quantity), 0) as total_qty,
-        COALESCE(SUM(CASE WHEN b.has_expiry = 1 AND (b.expiry_year < ? OR (b.expiry_year = ? AND b.expiry_month < ?)) THEN b.current_quantity ELSE 0 END), 0) as expired_qty
-      FROM products p
-      LEFT JOIN product_batches b ON p.id = b.product_id
-      GROUP BY p.category
-    `).all(curYearNum, curYearNum, curMonthNum) as any[];
+  return filtered;
+}
 
-    const recentNotifications = db.prepare(`
-      SELECT n.*, p.name as product_name
+// Unified single-pass workspace endpoint
+apiRouter.get('/workspace', (_req: Request, res: Response) => {
+  try {
+    const dashboard = buildDashboardData();
+    const products = buildProductsList();
+    const assets = db.prepare(`SELECT * FROM assets ORDER BY name ASC`).all();
+    const notifications = db.prepare(`
+      SELECT n.*, p.name as product_name, p.product_code
       FROM notifications n
       LEFT JOIN products p ON n.product_id = p.id
       WHERE n.type IN ('expired', 'expiry_this_month', 'expiry_1_month', 'expiry_2_months', 'expiry_3_months')
-      ORDER BY n.created_at DESC
-      LIMIT 6
+      ORDER BY n.is_read ASC, n.created_at DESC
     `).all();
-
     const unreadCountRow = db.prepare(`
       SELECT count(*) as count FROM notifications
       WHERE is_read = 0 AND type IN ('expired', 'expiry_this_month', 'expiry_1_month', 'expiry_2_months', 'expiry_3_months')
     `).get() as { count: number };
-    const storeRow = db.prepare(`SELECT store_name FROM store_info ORDER BY id ASC LIMIT 1`).get() as any;
+    const store = getStoreSnapshot();
+    const settings = getSettingsSnapshot();
 
     res.json({
-      metrics: {
-        totalProducts,
-        totalStock,
-        totalAssets,
-        lowStockCount: lowStockProducts.length,
-        expiringWithin30DaysCount: expiringWithin30DaysBatches.length,
-        expiringSoonCount: expiring3MonthsCount + expiring2MonthsCount + expiring1MonthCount,
-        expiring3MonthsCount,
-        expiring2MonthsCount,
-        expiring1MonthCount,
-        expiredCount,
-        unreadNotificationsCount: unreadCountRow.count,
-        storeName: storeRow ? storeRow.store_name : 'BF Suma Health Store'
-      },
-      lowStockProducts: lowStockProducts.slice(0, 8),
-      expiringWithin30DaysBatches,
-      productsNearingExpiry: productsNearingExpiry.slice(0, 8),
-      categoryBreakdown,
-      recentNotifications
+      dashboard,
+      products,
+      assets,
+      notifications,
+      unreadCount: unreadCountRow.count,
+      store,
+      settings
     });
+  } catch (error: any) {
+    console.error('Error fetching workspace snapshot:', error);
+    res.status(500).json({ error: error.message || 'Failed to load workspace snapshot' });
+  }
+});
+
+// ==========================================
+// DASHBOARD ENDPOINT
+// ==========================================
+apiRouter.get('/dashboard', (_req: Request, res: Response) => {
+  try {
+    res.json(buildDashboardData());
   } catch (error: any) {
     console.error('Error fetching dashboard:', error);
     res.status(500).json({ error: error.message || 'Failed to fetch dashboard data' });
@@ -957,98 +1231,12 @@ apiRouter.get('/dashboard', (req: Request, res: Response) => {
 apiRouter.get('/products', (req: Request, res: Response) => {
   try {
     const { search, category, expiryStatus, sortBy = 'name', sortOrder = 'asc' } = req.query;
-    const now = new Date();
-
-    const products = db.prepare(`
-      SELECT p.*,
-        COALESCE(SUM(b.current_quantity), 0) as total_quantity
-      FROM products p
-      LEFT JOIN product_batches b ON p.id = b.product_id
-      GROUP BY p.id
-    `).all() as any[];
-
-    const batches = db.prepare(`
-      SELECT * FROM product_batches WHERE current_quantity > 0 ORDER BY expiry_year ASC, expiry_month ASC
-    `).all() as any[];
-
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-    const enriched = products.map(p => {
-      const prodBatches = batches.filter(b => b.product_id === p.id);
-      let earliestExpiry: any = null;
-      let hasExpiredBatch = false;
-      let saleableStock = 0;
-
-      prodBatches.forEach(b => {
-        const calc = calculateBatchExpiry(b.has_expiry, b.expiry_month, b.expiry_year, now);
-        if (calc.status === 'expired') {
-          hasExpiredBatch = true;
-        } else {
-          saleableStock += b.current_quantity;
-        }
-
-        if (b.has_expiry) {
-          if (!earliestExpiry || calc.daysLeft < earliestExpiry.daysLeft) {
-            earliestExpiry = {
-              month: b.expiry_month,
-              year: b.expiry_year,
-              formatted: `${monthNames[(b.expiry_month || 1) - 1]} ${b.expiry_year}`,
-              daysLeft: calc.daysLeft,
-              status: calc.status,
-              label: calc.label
-            };
-          }
-        }
-      });
-
-      let overallExpiryStatus = 'no_expiry';
-      if (earliestExpiry) {
-        overallExpiryStatus = earliestExpiry.status;
-      }
-
-      return {
-        ...p,
-        saleable_stock: saleableStock,
-        batches_count: prodBatches.length,
-        expiry_status: overallExpiryStatus,
-        next_expiry: earliestExpiry ? earliestExpiry.formatted : 'N/A',
-        next_expiry_days_left: earliestExpiry ? earliestExpiry.daysLeft : 9999,
-        has_expired_batches: hasExpiredBatch
-      };
-    });
-
-    let filtered = enriched;
-    if (search && typeof search === 'string') {
-      const q = search.toLowerCase();
-      filtered = filtered.filter(p =>
-        p.name.toLowerCase().includes(q) ||
-        p.product_code.toLowerCase().includes(q) ||
-        (p.barcode && String(p.barcode).toLowerCase().includes(q))
-      );
-    }
-
-    if (category && typeof category === 'string' && category !== 'all') {
-      filtered = filtered.filter(p => p.category === category);
-    }
-
-    if (expiryStatus && typeof expiryStatus === 'string' && expiryStatus !== 'all') {
-      if (expiryStatus === 'expiring_soon') {
-        filtered = filtered.filter(p => ['expiring_3_months', 'expiring_2_months', 'expiring_1_month', 'expiring_this_month'].includes(p.expiry_status));
-      } else {
-        filtered = filtered.filter(p => p.expiry_status === expiryStatus);
-      }
-    }
-
-    filtered.sort((a, b) => {
-      const valA = a[sortBy as string];
-      const valB = b[sortBy as string];
-      if (typeof valA === 'string' && typeof valB === 'string') {
-        const cmp = valA.localeCompare(valB, undefined, { sensitivity: 'base', numeric: true });
-        return sortOrder === 'desc' ? -cmp : cmp;
-      }
-      if (valA < valB) return sortOrder === 'desc' ? 1 : -1;
-      if (valA > valB) return sortOrder === 'desc' ? -1 : 1;
-      return 0;
+    const filtered = buildProductsList({
+      search: typeof search === 'string' ? search : undefined,
+      category: typeof category === 'string' ? category : undefined,
+      expiryStatus: typeof expiryStatus === 'string' ? expiryStatus : undefined,
+      sortBy: typeof sortBy === 'string' ? sortBy : 'name',
+      sortOrder: typeof sortOrder === 'string' ? sortOrder : 'asc'
     });
 
     res.json(filtered);
@@ -1334,6 +1522,15 @@ apiRouter.post('/products/:id/quick-adjust', (req: Request, res: Response) => {
       // Automatically rotate to a brand-new non-sequential product code on every stock increase or decrease
       const newProductCode = rotateProductCode(productId);
 
+      recordStockMovement({
+        productId,
+        productName: product.name,
+        category: product.category,
+        direction: diff > 0 ? 'in' : 'out',
+        quantity: Math.abs(diff),
+        source: hasTargetTotal ? 'exact_stock' : 'quick_adjust'
+      });
+
       // Return updated total stock
       const updatedTotalRow = db.prepare(`
         SELECT COALESCE(SUM(current_quantity), 0) as total FROM product_batches WHERE product_id = ?
@@ -1445,6 +1642,15 @@ apiRouter.post('/products', (req: Request, res: Response) => {
           has_expiry ? (expiry_year ? Number(expiry_year) : null) : null,
           has_expiry ? 1 : 0
         );
+
+        recordStockMovement({
+          productId: Number(productId),
+          productName: name.trim(),
+          category: category.trim(),
+          direction: 'in',
+          quantity: qty,
+          source: 'initial_stock'
+        });
 
         generatedBatch = {
           batch_number: batchNum,
@@ -1581,6 +1787,11 @@ apiRouter.post('/products/:id/batches', (req: Request, res: Response) => {
     const batchNumber = generateBatchNumber();
 
     const addBatchTx = db.transaction(() => {
+      const product = db.prepare(`SELECT id, name, category FROM products WHERE id = ?`).get(productId) as { id: number; name: string; category: string } | undefined;
+      if (!product) {
+        throw new Error('Product not found.');
+      }
+
       const insertStmt = db.prepare(`
         INSERT INTO product_batches (
           batch_number, product_id, quantity_received, current_quantity,
@@ -1597,6 +1808,15 @@ apiRouter.post('/products/:id/batches', (req: Request, res: Response) => {
         has_expiry ? Number(expiry_year) : null,
         has_expiry ? 1 : 0
       );
+
+      recordStockMovement({
+        productId,
+        productName: product.name,
+        category: product.category,
+        direction: 'in',
+        quantity: qty,
+        source: 'add_batch'
+      });
 
       const newProductCode = rotateProductCode(productId);
       return { batchId: result.lastInsertRowid, newProductCode };
@@ -1630,6 +1850,11 @@ apiRouter.post('/products/:id/reduce-stock', (req: Request, res: Response) => {
     }
 
     const reduceTx = db.transaction(() => {
+      const product = db.prepare(`SELECT id, name, category FROM products WHERE id = ?`).get(productId) as { id: number; name: string; category: string } | undefined;
+      if (!product) {
+        throw new Error('Product not found.');
+      }
+
       const batches = db.prepare(`
         SELECT * FROM product_batches
         WHERE product_id = ? AND current_quantity > 0
@@ -1651,6 +1876,15 @@ apiRouter.post('/products/:id/reduce-stock', (req: Request, res: Response) => {
       if (remaining > 0) {
         throw new Error(`Insufficient stock. Could not deduct remaining ${remaining} units.`);
       }
+
+      recordStockMovement({
+        productId,
+        productName: product.name,
+        category: product.category,
+        direction: 'out',
+        quantity: qtyToDeduct,
+        source: 'reduce_stock'
+      });
 
       return rotateProductCode(productId);
     });

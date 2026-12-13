@@ -11,19 +11,17 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  const httpServer = http.createServer(app);
-  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
-  const isProduction = process.env.NODE_ENV === 'production';
-  const disableHmr = process.env.DISABLE_HMR === 'true';
+  app.use(express.json({ limit: '5mb' }));
 
-  // Body parser for JSON
-  app.use(express.json());
+  try {
+    initDatabase();
+    console.log('[Server] SQLite database initialized successfully.');
+  } catch (err) {
+    console.error('[Server] Database initialization error:', err);
+    throw err;
+  }
 
-  // Initialize DB schemas, seed data & notifications
-  console.log('[Server] Initializing database...');
-  initDatabase();
-
-  // Mount API endpoints
+  // Mount API routes before Vite / static handlers
   app.use('/api', apiRouter);
 
   // Never let unmatched /api routes fall through to SPA HTML
@@ -31,14 +29,19 @@ async function startServer() {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  // Background cron-like scheduler for periodic expiry evaluation (every 10 minutes)
+  // Evaluate expiry notifications hourly
   setInterval(() => {
     try {
       evaluateAndGenerateNotifications();
     } catch (err) {
-      console.error('[Scheduler] Error running expiry notifications:', err);
+      console.error('[Server] Periodic notification check failed:', err);
     }
-  }, 10 * 60 * 1000);
+  }, 60 * 60 * 1000);
+
+  const httpServer = http.createServer(app);
+  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  const isProduction = process.env.NODE_ENV === 'production';
+  const disableHmr = process.env.DISABLE_HMR === 'true';
 
   if (!isProduction) {
     // Clean up any previously registered dev service workers so stale Workbox caches
@@ -89,11 +92,21 @@ self.addEventListener('activate', (event) => {
     // Production mode: Serve built static files
     console.log('[Server] Serving production static files...');
     const distPath = path.resolve(__dirname, 'dist');
+    const assetsPrefix = `${path.sep}assets${path.sep}`;
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html')) {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'manifest.webmanifest') {
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (
+            base === 'sw.js' ||
+            base === 'registerSW.js' ||
+            base.startsWith('workbox-')
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else if (filePath.includes(assetsPrefix)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })

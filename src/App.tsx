@@ -1,21 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
-import { ProductsManagement } from './components/ProductsManagement';
-import { AssetsManagement } from './components/AssetsManagement';
-import { NotificationCentre } from './components/NotificationCentre';
-import { SettingsPage } from './components/SettingsPage';
-import { AddProductModal } from './components/AddProductModal';
-import { EditProductModal } from './components/EditProductModal';
-import { AddAssetModal } from './components/AddAssetModal';
-import { ProductDetailModal } from './components/ProductDetailModal';
-import { StockOperationsModal, StockOperationType } from './components/StockOperationsModal';
-import { InstallAppModal } from './components/InstallAppModal';
-import { RegisterModal } from './components/RegisterModal';
 import { SecurityPortal } from './components/SecurityPortal';
-import { PrintReportModal } from './components/PrintReportModal';
-import { BarcodeScannerModal } from './components/BarcodeScannerModal';
+import type { StockOperationType } from './components/StockOperationsModal';
 import {
   Product,
   Asset,
@@ -25,11 +13,54 @@ import {
   StoreInfo,
   AuthUser
 } from './types';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth } from './firebase';
-import { syncAuthenticatedUser } from './services/firestoreApi';
-import { api, setAuthToken } from './api/client';
+import {
+  api,
+  AuthStatusResponse,
+  SessionResponse,
+  setAuthToken,
+  setUnauthorizedHandler
+} from './api/client';
 import { Check, AlertCircle, Trash2, X } from 'lucide-react';
+
+const ProductsManagement = lazy(() =>
+  import('./components/ProductsManagement').then((m) => ({ default: m.ProductsManagement }))
+);
+const AssetsManagement = lazy(() =>
+  import('./components/AssetsManagement').then((m) => ({ default: m.AssetsManagement }))
+);
+const NotificationCentre = lazy(() =>
+  import('./components/NotificationCentre').then((m) => ({ default: m.NotificationCentre }))
+);
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const AddProductModal = lazy(() =>
+  import('./components/AddProductModal').then((m) => ({ default: m.AddProductModal }))
+);
+const EditProductModal = lazy(() =>
+  import('./components/EditProductModal').then((m) => ({ default: m.EditProductModal }))
+);
+const AddAssetModal = lazy(() =>
+  import('./components/AddAssetModal').then((m) => ({ default: m.AddAssetModal }))
+);
+const ProductDetailModal = lazy(() =>
+  import('./components/ProductDetailModal').then((m) => ({ default: m.ProductDetailModal }))
+);
+const StockOperationsModal = lazy(() =>
+  import('./components/StockOperationsModal').then((m) => ({ default: m.StockOperationsModal }))
+);
+const InstallAppModal = lazy(() =>
+  import('./components/InstallAppModal').then((m) => ({ default: m.InstallAppModal }))
+);
+const RegisterModal = lazy(() =>
+  import('./components/RegisterModal').then((m) => ({ default: m.RegisterModal }))
+);
+const PrintReportModal = lazy(() =>
+  import('./components/PrintReportModal').then((m) => ({ default: m.PrintReportModal }))
+);
+const BarcodeScannerModal = lazy(() =>
+  import('./components/BarcodeScannerModal').then((m) => ({ default: m.BarcodeScannerModal }))
+);
 
 const defaultSettings: AppSettings = {
   app_name: 'Stock Management',
@@ -75,9 +106,10 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
 
-  // Firebase Authentication State
+  // Authentication State
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
 
   // Data states
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
@@ -147,17 +179,31 @@ export default function App() {
     }, 4000);
   };
 
-  // 1. Fetch Store Info
-  const loadStoreInfo = useCallback(async () => {
+  const hasDashboardRef = useRef<boolean>(false);
+
+  // Unified single-pass workspace loader
+  const loadWorkspaceSnapshot = useCallback(async () => {
     try {
-      const data = await api.getStore();
-      setStoreInfo(data);
+      if (!hasDashboardRef.current) {
+        setLoadingDashboard(true);
+      }
+      const snap = await api.getWorkspaceSnapshot();
+      hasDashboardRef.current = true;
+      setDashboardData(snap.dashboard);
+      setProducts(snap.products);
+      setAssets(snap.assets);
+      setNotifications(snap.notifications);
+      setUnreadCount(snap.unreadCount);
+      if (snap.store) setStoreInfo(snap.store);
+      if (snap.settings) setSettings((prev) => ({ ...prev, ...snap.settings }));
     } catch (err: any) {
-      console.error('Error loading store info:', err);
+      console.error('Error loading workspace snapshot:', err);
+    } finally {
+      setLoadingDashboard(false);
     }
   }, []);
 
-  // 2. Fetch Dashboard
+  // Targeted single-domain refreshers for post-action updates
   const loadDashboard = useCallback(async () => {
     try {
       setLoadingDashboard(true);
@@ -171,7 +217,6 @@ export default function App() {
     }
   }, []);
 
-  // 3. Fetch Products
   const loadProducts = useCallback(async () => {
     try {
       setLoadingProducts(true);
@@ -184,7 +229,6 @@ export default function App() {
     }
   }, []);
 
-  // 4. Fetch Assets
   const loadAssets = useCallback(async () => {
     try {
       setLoadingAssets(true);
@@ -197,7 +241,6 @@ export default function App() {
     }
   }, []);
 
-  // 5. Fetch Notifications
   const loadNotifications = useCallback(async () => {
     try {
       setLoadingNotifications(true);
@@ -211,7 +254,6 @@ export default function App() {
     }
   }, []);
 
-  // 6. Fetch Settings
   const loadSettings = useCallback(async () => {
     try {
       const data = await api.getSettings();
@@ -223,82 +265,62 @@ export default function App() {
     }
   }, []);
 
-  // Listen to Firebase Authentication state (gates all Firestore queries)
+  // Restore active Express session on startup
   useEffect(() => {
     let active = true;
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+
+    setUnauthorizedHandler(() => {
       if (!active) return;
+      hasDashboardRef.current = false;
+      setAuthToken(null);
+      setIsAuthenticated(false);
+      setCurrentUser(null);
+    });
 
-      if (!firebaseUser) {
-        setAuthToken(null);
-        setCurrentUser(null);
-        setStoreInfo(null);
-        setProducts([]);
-        setAssets([]);
-        setNotifications([]);
-        setDashboardData(null);
-        setIsAuthenticated(false);
-        setCheckingSession(false);
-        return;
-      }
-
+    (async () => {
       try {
-        const [synced, token] = await Promise.all([
-          syncAuthenticatedUser(firebaseUser),
-          firebaseUser.getIdToken(),
+        const [sessionRes, statusRes] = await Promise.all([
+          api.getSession().catch((): SessionResponse => ({ authenticated: false })),
+          api.getAuthStatus().catch(() => null),
         ]);
         if (!active) return;
-        setAuthToken(token);
-        setCurrentUser(synced.user);
-        setStoreInfo(synced.store);
-        setSettings((prev) => ({ ...prev, ...synced.settings }));
-        setIsAuthenticated(true);
-      } catch (err: any) {
-        console.error('Error syncing Firebase user workspace:', err);
-        setToastMessage({
-          text: 'Could not initialize your Firebase workspace. Please try signing in again.',
-          type: 'error',
-        });
-        setIsAuthenticated(false);
+
+        if (statusRes) {
+          setAuthStatus(statusRes);
+        }
+
+        if (sessionRes.authenticated && sessionRes.user) {
+          if (sessionRes.token) {
+            setAuthToken(sessionRes.token);
+          }
+          setCurrentUser(sessionRes.user);
+          if (sessionRes.store) setStoreInfo(sessionRes.store);
+          setIsAuthenticated(true);
+        } else {
+          setAuthToken(null);
+          setCurrentUser(null);
+          setIsAuthenticated(false);
+        }
       } finally {
         if (active) setCheckingSession(false);
       }
-    });
+    })();
 
     return () => {
       active = false;
-      unsubscribe();
+      setUnauthorizedHandler(null);
     };
   }, []);
 
-  // Post-authentication data hydration
+  // Post-authentication single-pass data hydration
   useEffect(() => {
-    if (isAuthenticated && currentUser?.uid) {
-      loadStoreInfo();
-      loadSettings();
-      loadDashboard();
-      loadProducts();
-      loadAssets();
-      loadNotifications();
+    if (isAuthenticated && currentUser?.id) {
+      loadWorkspaceSnapshot();
     }
-  }, [
-    loadStoreInfo,
-    loadSettings,
-    loadDashboard,
-    loadProducts,
-    loadAssets,
-    loadNotifications,
-    isAuthenticated,
-    currentUser?.uid,
-  ]);
+  }, [isAuthenticated, currentUser?.id, loadWorkspaceSnapshot]);
 
   const refreshAll = () => {
-    loadStoreInfo();
-    loadSettings();
-    loadDashboard();
-    loadProducts();
-    loadAssets();
-    loadNotifications();
+    loadWorkspaceSnapshot();
   };
 
   // Fast inline stock adjustment handler
@@ -358,21 +380,25 @@ export default function App() {
     try {
       await api.logout();
     } catch {}
+    hasDashboardRef.current = false;
     setAuthToken(null);
     setIsAuthenticated(false);
     setCurrentUser(null);
-    showToast('Signed out. Sign in with Google to continue.');
+    api.getAuthStatus().then(setAuthStatus).catch(() => {});
+    showToast('System locked. Sign in to continue.');
   };
 
   // Handle account deletion from Settings or Manage Accounts modal
   const handleAccountDeleted = ({ selfDeleted, message }: { selfDeleted: boolean; message: string }) => {
     if (selfDeleted) {
+      hasDashboardRef.current = false;
       setAuthToken(null);
       setIsAuthenticated(false);
       setCurrentUser(null);
       setStoreInfo(null);
       setIsRegisterModalOpen(false);
-      showToast(message || 'Account deleted. Sign in with Google to continue.');
+      api.getAuthStatus().then(setAuthStatus).catch(() => {});
+      showToast(message || 'Account deleted. Register or sign in to continue.');
     } else {
       showToast(message || 'Account deleted successfully.');
     }
@@ -380,11 +406,12 @@ export default function App() {
 
   // Authenticated callback from SecurityPortal
   const handleAuthenticated = (user: AuthUser, store: StoreInfo | null, token: string) => {
+    hasDashboardRef.current = false;
     setAuthToken(token);
     setCurrentUser(user);
     if (store) setStoreInfo(store);
     setIsAuthenticated(true);
-    showToast(`Welcome, ${user.store_name || user.email}! Connected to Firebase.`);
+    showToast(`Welcome, ${user.store_name || user.email}!`);
   };
 
   // Open print modal
@@ -404,13 +431,13 @@ export default function App() {
     }
   };
 
-  // Brief splash while Firebase Auth resolves saved session
+  // Brief splash while checking active session
   if (checkingSession) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-200 flex items-center justify-center p-6">
         <div className="text-center space-y-2">
           <div className="w-8 h-8 border-2 border-blue-400 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-xs font-semibold tracking-wide text-slate-300">Connecting to Firebase workspace...</p>
+          <p className="text-xs font-semibold tracking-wide text-slate-300">Verifying store session...</p>
         </div>
       </div>
     );
@@ -421,7 +448,8 @@ export default function App() {
     return (
       <SecurityPortal
         onAuthenticated={handleAuthenticated}
-        storeName={storeInfo?.store_name || 'BF Suma Health Store'}
+        storeName={storeInfo?.store_name || authStatus?.storeName || 'BF Suma Health Store'}
+        authStatus={authStatus}
       />
     );
   }
@@ -485,12 +513,17 @@ export default function App() {
           onLockSystem={handleLockSystem}
           storeInfo={storeInfo}
           currentUser={currentUser}
+          products={products}
+          currency={settings.currency}
+          onSelectProduct={handleSelectProduct}
         />
 
         <main className="flex-1 pb-12">
           {currentTab === 'dashboard' && (
             <Dashboard
               data={dashboardData}
+              products={products}
+              currency={settings.currency}
               loading={loadingDashboard}
               onNavigate={handleNavigate}
               onOpenAddProduct={() => setIsAddProductOpen(true)}
@@ -500,63 +533,80 @@ export default function App() {
               onOpenRegisterModal={() => setIsRegisterModalOpen(true)}
               onOpenPrintModal={handleOpenPrintModal}
               onOpenBarcodeScanner={() => setIsBarcodeScannerOpen(true)}
+              onSwitchToProductsSearch={(term) => {
+                setProductSearch(term);
+                setCurrentTab('products');
+              }}
             />
           )}
 
-          {currentTab === 'products' && (
-            <ProductsManagement
-              products={products}
-              categories={settings.product_categories}
-              currency={settings.currency}
-              loading={loadingProducts}
-              onOpenAddProduct={() => setIsAddProductOpen(true)}
-              onOpenPrintModal={() => handleOpenPrintModal('products')}
-              onOpenBarcodeScanner={() => setIsBarcodeScannerOpen(true)}
-              onSelectProduct={handleSelectProduct}
-              onEditProduct={handleOpenEditProduct}
-              onDeleteProduct={(p) => setDeleteProductTarget(p)}
-              onStockUpdated={handleStockUpdated}
-              onError={(msg) => showToast(msg, 'error')}
-              searchQuery={productSearch}
-              setSearchQuery={setProductSearch}
-              categoryFilter={productCategoryFilter}
-              setCategoryFilter={setProductCategoryFilter}
-              expiryFilter={productExpiryFilter}
-              setExpiryFilter={setProductExpiryFilter}
-            />
-          )}
+          {currentTab !== 'dashboard' && (
+            <Suspense
+              fallback={
+                <div className="p-6 max-w-7xl mx-auto">
+                  <div className="animate-pulse space-y-4">
+                    <div className="h-8 bg-slate-200 rounded-md w-56" />
+                    <div className="h-64 bg-slate-200 rounded-xl" />
+                  </div>
+                </div>
+              }
+            >
+              {currentTab === 'products' && (
+                <ProductsManagement
+                  products={products}
+                  categories={settings.product_categories}
+                  currency={settings.currency}
+                  loading={loadingProducts}
+                  onOpenAddProduct={() => setIsAddProductOpen(true)}
+                  onOpenPrintModal={() => handleOpenPrintModal('products')}
+                  onOpenBarcodeScanner={() => setIsBarcodeScannerOpen(true)}
+                  onSelectProduct={handleSelectProduct}
+                  onEditProduct={handleOpenEditProduct}
+                  onDeleteProduct={(p) => setDeleteProductTarget(p)}
+                  onStockUpdated={handleStockUpdated}
+                  onError={(msg) => showToast(msg, 'error')}
+                  searchQuery={productSearch}
+                  setSearchQuery={setProductSearch}
+                  categoryFilter={productCategoryFilter}
+                  setCategoryFilter={setProductCategoryFilter}
+                  expiryFilter={productExpiryFilter}
+                  setExpiryFilter={setProductExpiryFilter}
+                />
+              )}
 
-          {currentTab === 'assets' && (
-            <AssetsManagement
-              assets={assets}
-              settings={settings}
-              loading={loadingAssets}
-              onRefresh={loadAssets}
-              onOpenAddAsset={() => setIsAddAssetOpen(true)}
-              onOpenPrintModal={() => handleOpenPrintModal('assets')}
-            />
-          )}
+              {currentTab === 'assets' && (
+                <AssetsManagement
+                  assets={assets}
+                  settings={settings}
+                  loading={loadingAssets}
+                  onRefresh={loadAssets}
+                  onOpenAddAsset={() => setIsAddAssetOpen(true)}
+                  onOpenPrintModal={() => handleOpenPrintModal('assets')}
+                />
+              )}
 
-          {currentTab === 'notifications' && (
-            <NotificationCentre
-              notifications={notifications}
-              unreadCount={unreadCount}
-              loading={loadingNotifications}
-              onRefresh={loadNotifications}
-              onSelectProduct={handleSelectProduct}
-              initialFilter={notificationInitialFilter}
-            />
-          )}
+              {currentTab === 'notifications' && (
+                <NotificationCentre
+                  notifications={notifications}
+                  unreadCount={unreadCount}
+                  loading={loadingNotifications}
+                  onRefresh={loadNotifications}
+                  onSelectProduct={handleSelectProduct}
+                  initialFilter={notificationInitialFilter}
+                />
+              )}
 
-          {currentTab === 'settings' && (
-            <SettingsPage
-              settings={settings}
-              currentUser={currentUser}
-              onRefreshSettings={loadSettings}
-              onOpenRegisterModal={(tab = 'register') => openRegisterModal(tab)}
-              onResetStoreData={handleClearAllData}
-              onAccountDeleted={handleAccountDeleted}
-            />
+              {currentTab === 'settings' && (
+                <SettingsPage
+                  settings={settings}
+                  currentUser={currentUser}
+                  onRefreshSettings={loadSettings}
+                  onOpenRegisterModal={(tab = 'register') => openRegisterModal(tab)}
+                  onResetStoreData={handleClearAllData}
+                  onAccountDeleted={handleAccountDeleted}
+                />
+              )}
+            </Suspense>
           )}
         </main>
 
@@ -565,128 +615,138 @@ export default function App() {
         </footer>
       </div>
 
-      {/* CAMERA BARCODE SCANNER MODAL */}
-      <BarcodeScannerModal
-        isOpen={isBarcodeScannerOpen}
-        onClose={() => setIsBarcodeScannerOpen(false)}
-        products={products}
-        currency={settings.currency || 'TZS'}
-        onStockUpdated={handleStockUpdated}
-        onBarcodeLinked={loadProducts}
-        onOpenProductDetail={handleSelectProduct}
-        onNotify={(msg, type) => showToast(msg, type)}
-      />
+      {/* LAZY-LOADED MODALS (ONLY FETCHED WHEN OPENED) */}
+      <Suspense fallback={null}>
+        {isBarcodeScannerOpen && (
+          <BarcodeScannerModal
+            isOpen={isBarcodeScannerOpen}
+            onClose={() => setIsBarcodeScannerOpen(false)}
+            products={products}
+            currency={settings.currency || 'TZS'}
+            onStockUpdated={handleStockUpdated}
+            onBarcodeLinked={loadProducts}
+            onOpenProductDetail={handleSelectProduct}
+            onNotify={(msg, type) => showToast(msg, type)}
+          />
+        )}
 
-      {/* PRINT REPORT MODAL */}
-      <PrintReportModal
-        isOpen={isPrintModalOpen}
-        onClose={() => setIsPrintModalOpen(false)}
-        products={products}
-        assets={assets}
-        dashboardData={dashboardData}
-        storeInfo={storeInfo}
-        currency={settings.currency || 'TZS'}
-        defaultReportType={printReportType}
-      />
+        {isPrintModalOpen && (
+          <PrintReportModal
+            isOpen={isPrintModalOpen}
+            onClose={() => setIsPrintModalOpen(false)}
+            products={products}
+            assets={assets}
+            dashboardData={dashboardData}
+            storeInfo={storeInfo}
+            currency={settings.currency || 'TZS'}
+            defaultReportType={printReportType}
+          />
+        )}
 
-      {/* INSTALL APP MODAL */}
-      <InstallAppModal
-        isOpen={isInstallModalOpen}
-        onClose={() => setIsInstallModalOpen(false)}
-      />
+        {isInstallModalOpen && (
+          <InstallAppModal
+            isOpen={isInstallModalOpen}
+            onClose={() => setIsInstallModalOpen(false)}
+          />
+        )}
 
-      {/* REGISTER STORE & ACCOUNT MODAL */}
-      <RegisterModal
-        isOpen={isRegisterModalOpen}
-        onClose={() => setIsRegisterModalOpen(false)}
-        initialTab={registerModalTab}
-        currentStore={storeInfo}
-        currentUser={currentUser}
-        onAccountDeleted={handleAccountDeleted}
-        onLoginSuccess={(user, token, store) => {
-          setAuthToken(token);
-          setCurrentUser(user);
-          if (store) setStoreInfo(store);
-          refreshAll();
-        }}
-        onStoreUpdated={() => {
-          showToast('Store details and profile updated.');
-          refreshAll();
-        }}
-      />
+        {isRegisterModalOpen && (
+          <RegisterModal
+            isOpen={isRegisterModalOpen}
+            onClose={() => setIsRegisterModalOpen(false)}
+            initialTab={registerModalTab}
+            currentStore={storeInfo}
+            currentUser={currentUser}
+            onAccountDeleted={handleAccountDeleted}
+            onLoginSuccess={(user, token, store) => {
+              setAuthToken(token);
+              setCurrentUser(user);
+              if (store) setStoreInfo(store);
+              refreshAll();
+            }}
+            onStoreUpdated={() => {
+              showToast('Store details and profile updated.');
+              refreshAll();
+            }}
+          />
+        )}
 
-      {/* ADD PRODUCT MODAL */}
-      <AddProductModal
-        isOpen={isAddProductOpen}
-        onClose={() => setIsAddProductOpen(false)}
-        settings={settings}
-        onSubmitProduct={(payload) => api.createProduct(payload)}
-        onSuccess={() => {
-          showToast('Product added successfully.');
-          refreshAll();
-        }}
-      />
+        {isAddProductOpen && (
+          <AddProductModal
+            isOpen={isAddProductOpen}
+            onClose={() => setIsAddProductOpen(false)}
+            settings={settings}
+            onSubmitProduct={(payload) => api.createProduct(payload)}
+            onSuccess={() => {
+              showToast('Product added successfully.');
+              refreshAll();
+            }}
+          />
+        )}
 
-      {/* STOCK OPERATIONS MODAL */}
-      {stockOpTargetProduct && (
-        <StockOperationsModal
-          isOpen={isStockOpOpen}
-          onClose={() => {
-            setIsStockOpOpen(false);
-            setStockOpTargetProduct(null);
-          }}
-          product={stockOpTargetProduct}
-          batches={[]}
-          operationType={stockOpType}
-          settings={settings}
-          onSuccess={() => {
-            refreshAll();
-          }}
-        />
-      )}
+        {stockOpTargetProduct && isStockOpOpen && (
+          <StockOperationsModal
+            isOpen={isStockOpOpen}
+            onClose={() => {
+              setIsStockOpOpen(false);
+              setStockOpTargetProduct(null);
+            }}
+            product={stockOpTargetProduct}
+            batches={[]}
+            operationType={stockOpType}
+            settings={settings}
+            onSuccess={() => {
+              refreshAll();
+            }}
+          />
+        )}
 
-      {/* EDIT PRODUCT MODAL */}
-      <EditProductModal
-        isOpen={isEditProductOpen}
-        onClose={() => {
-          setIsEditProductOpen(false);
-          setEditProductTarget(null);
-        }}
-        product={editProductTarget}
-        settings={settings}
-        onSuccess={() => {
-          showToast('Product details updated successfully.');
-          refreshAll();
-        }}
-      />
+        {isEditProductOpen && (
+          <EditProductModal
+            isOpen={isEditProductOpen}
+            onClose={() => {
+              setIsEditProductOpen(false);
+              setEditProductTarget(null);
+            }}
+            product={editProductTarget}
+            settings={settings}
+            onSuccess={() => {
+              showToast('Product details updated successfully.');
+              refreshAll();
+            }}
+          />
+        )}
 
-      {/* ADD ASSET MODAL */}
-      <AddAssetModal
-        isOpen={isAddAssetOpen}
-        onClose={() => setIsAddAssetOpen(false)}
-        settings={settings}
-        onSuccess={() => {
-          showToast('Asset registered successfully.');
-          loadAssets();
-          loadDashboard();
-        }}
-      />
+        {isAddAssetOpen && (
+          <AddAssetModal
+            isOpen={isAddAssetOpen}
+            onClose={() => setIsAddAssetOpen(false)}
+            settings={settings}
+            onSuccess={() => {
+              showToast('Asset registered successfully.');
+              loadAssets();
+              loadDashboard();
+            }}
+          />
+        )}
 
-      {/* PRODUCT DETAILS DRAWER / MODAL */}
-      <ProductDetailModal
-        productId={selectedProductId}
-        isOpen={isProductDetailOpen}
-        onClose={() => {
-          setIsProductDetailOpen(false);
-          setSelectedProductId(null);
-        }}
-        onRefreshList={refreshAll}
-        settings={settings}
-        onEditProduct={(p) => {
-          setIsProductDetailOpen(false);
-          handleOpenEditProduct(p);
-        }}
-      />
+        {isProductDetailOpen && (
+          <ProductDetailModal
+            productId={selectedProductId}
+            isOpen={isProductDetailOpen}
+            onClose={() => {
+              setIsProductDetailOpen(false);
+              setSelectedProductId(null);
+            }}
+            onRefreshList={refreshAll}
+            settings={settings}
+            onEditProduct={(p) => {
+              setIsProductDetailOpen(false);
+              handleOpenEditProduct(p);
+            }}
+          />
+        )}
+      </Suspense>
 
       {/* DELETE PRODUCT CONFIRMATION MODAL */}
       {deleteProductTarget && (

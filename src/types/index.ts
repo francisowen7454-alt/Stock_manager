@@ -114,6 +114,9 @@ export interface DashboardMetrics {
   expiredCount: number;
   unreadNotificationsCount: number;
   storeName?: string;
+  currency?: string;
+  totalInventoryValue?: number;
+  overallTurnoverRate?: number;
 }
 
 export interface LowStockItem {
@@ -149,12 +152,32 @@ export interface CategoryBreakdown {
   expired_qty: number;
 }
 
+export interface CategoryValueDistribution {
+  category: string;
+  inventoryValue: number;
+  totalUnits: number;
+  sharePct: number;
+  pricedProductsCount: number;
+  totalProductsCount: number;
+}
+
+export interface CategoryTurnoverMetric {
+  category: string;
+  unitsReceived: number;
+  unitsDispensed: number;
+  currentStock: number;
+  turnoverRate: number;
+  sellThroughRate: number;
+}
+
 export interface DashboardData {
   metrics: DashboardMetrics;
   lowStockProducts: LowStockItem[];
   expiringWithin30DaysBatches?: ProductNearingExpiry[];
   productsNearingExpiry: ProductNearingExpiry[];
   categoryBreakdown: CategoryBreakdown[];
+  valueDistribution: CategoryValueDistribution[];
+  turnoverRates: CategoryTurnoverMetric[];
   recentNotifications: AppNotification[];
 }
 
